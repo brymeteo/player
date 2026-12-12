@@ -4103,9 +4103,11 @@ function ltAnim(el, anim, out) {
     /* ----- stacchi intelligenti: sequenza di clip nello stacco, film in pausa e ripresa esatta, transizioni morbide ----- */
     const adEl = document.createElement('div');
     adEl.style.cssText = 'position:fixed;inset:0;z-index:500;background:#000;display:none;opacity:0;transition:opacity .6s ease;align-items:center;justify-content:center;pointer-events:none';
-    const adV = document.createElement('video'); adV.setAttribute('playsinline', ''); adV.style.cssText = 'width:100%;height:100%;object-fit:contain;background:#000';
+    const VSTY = 'width:100%;height:100%;object-fit:contain;background:#000';
+    let adV = document.createElement('video'); adV.setAttribute('playsinline', ''); adV.style.cssText = VSTY;
+    let adV2 = document.createElement('video'); adV2.setAttribute('playsinline', ''); adV2.preload = 'auto'; adV2.style.cssText = VSTY + ';position:absolute;left:0;top:0;opacity:0;pointer-events:none';
     const adT = document.createElement('div'); adT.style.cssText = 'position:absolute;color:#fff;font:700 4vh sans-serif;letter-spacing:.3em;text-align:center;opacity:.9;padding:0 6vw';
-    adEl.appendChild(adV); adEl.appendChild(adT); document.body.appendChild(adEl);
+    adEl.appendChild(adV); adEl.appendChild(adV2); adEl.appendChild(adT); document.body.appendChild(adEl);
     const nbEl = document.createElement('div'); nbEl.style.cssText = 'position:fixed;z-index:996;display:none;opacity:0;transition:opacity .5s ease;pointer-events:none;font-family:Arial,Helvetica,sans-serif;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#fff';
     document.body.appendChild(nbEl);
     let adHls = null, adKey = null, adHideT = 0, adSwapT = 0, volSave = null, volT = 0, fading = false, nbKey = null;
@@ -4124,7 +4126,26 @@ function ltAnim(el, anim, out) {
         const p = v.play(); if (p && p.catch) p.catch(function () { v.muted = true; const r = v.play(); if (r && r.catch) r.catch(function () {}); });
         rampVol(v, target, 600); } catch (e) {}
     }
-    function clearClip() { try { if (adHls) { adHls.destroy(); adHls = null; } } catch (e) {} try { adV.pause(); adV.removeAttribute('src'); adV.load(); } catch (e) {} adT.textContent = ''; }
+    /* precaricamento della clip successiva su un secondo <video> nascosto: niente nero/silenzio tra una clip e l'altra.
+       Se la TV non regge due decoder (stallo durante il precaricamento) si disattiva da solo e si torna al caricamento classico. */
+    let preOK = true, pre = null;
+    function killEl(v) { try { if (v._h) { v._h.destroy(); v._h = null; } } catch (e) {} try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) {} v._u = null; }
+    function dropPre() { if (pre) { killEl(adV2); pre = null; } }
+    function clearClip() { killEl(adV); dropPre(); adT.textContent = ''; }
+    function srcInto(v, url) {
+      v._u = url; v.muted = true;
+      if (v.canPlayType('application/vnd.apple.mpegURL') || !/\.m3u8/i.test(url)) { v.src = url; try { v.load(); } catch (e) {} return true; }
+      if (window.Hls && window.Hls.isSupported()) { const h = new window.Hls({maxBufferLength: 8, startFragPrefetch: true}); v._h = h; h.loadSource(url); h.attachMedia(v); return true; }
+      return false;
+    }
+    function prepClip(c) {
+      if (!preOK || !c || !c.url) return;
+      if (pre && pre.url === c.url) return;
+      dropPre(); try { if (srcInto(adV2, c.url)) pre = {url: c.url, t0: Date.now()}; } catch (e) { dropPre(); }
+    }
+    function preReady() { return pre && adV2._u === pre.url && adV2.readyState >= 3; }
+    function noPre(why) { if (preOK) { preOK = false; dropPre(); try { console.warn('[regia] precaricamento disattivato:', why); } catch (e) {} } }
+    [adV, adV2].forEach(function (v) { v.addEventListener('waiting', function () { if (pre && v === adV && v.currentTime > 1.5 && !v.paused) noPre('stallo clip'); }); v.addEventListener('error', function () { if (v === adV2 && pre) noPre('errore precarico'); }); });
     function hideAd(instant) {
       clearTimeout(adSwapT); if (adKey === null && !instant) return; adKey = null; clearTimeout(adHideT);
       if (instant) { clearClip(); adEl.style.transition = 'none'; adEl.style.opacity = '0'; adEl.style.display = 'none'; adEl.offsetHeight; adEl.style.transition = 'opacity .6s ease'; return; }
@@ -4136,11 +4157,17 @@ function ltAnim(el, anim, out) {
       const l = seq[seq.length - 1]; return {i: seq.length - 1, c: l, off: l.dur};
     }
     function loadClip(c, off) {
+      if (c.url && preReady() && pre.url === c.url && !(off > 0.3)) {
+        const old = adV, nw = adV2; pre = null; adV = nw; adV2 = old; killEl(old); old.style.opacity = '0'; old.style.pointerEvents = 'none';
+        nw.style.cssText = VSTY; nw.style.position = ''; nw.muted = false; adT.textContent = '';
+        try { const p = nw.play(); if (p && p.catch) p.catch(function () { nw.muted = true; const r = nw.play(); if (r && r.catch) r.catch(function () {}); }); } catch (e) {}
+        old.style.cssText = VSTY + ';position:absolute;left:0;top:0;opacity:0;pointer-events:none'; return;
+      }
       clearClip(); adT.textContent = c.url ? '' : (c.title || 'PUBBLICITÀ'); if (!c.url) return;
       const go = function () { try { if (off > 0.3) adV.currentTime = Math.min(off, Math.max(0, (adV.duration || 1e9) - 1)); } catch (e) {} const p = adV.play(); if (p && p.catch) p.catch(function () { adV.muted = true; const r = adV.play(); if (r && r.catch) r.catch(function () {}); }); };
       adV.muted = false;
-      if (adV.canPlayType('application/vnd.apple.mpegURL') || !/\.m3u8/i.test(c.url)) { adV.src = c.url; adV.addEventListener('loadedmetadata', function f() { adV.removeEventListener('loadedmetadata', f); go(); }); }
-      else if (window.Hls && window.Hls.isSupported()) { adHls = new window.Hls(); adHls.loadSource(c.url); adHls.attachMedia(adV); adHls.on(window.Hls.Events.MANIFEST_PARSED, go); }
+      if (adV.canPlayType('application/vnd.apple.mpegURL') || !/\.m3u8/i.test(c.url)) { adV.src = c.url; if (off > 0.3) adV.addEventListener('loadedmetadata', function f() { adV.removeEventListener('loadedmetadata', f); go(); }); else go(); }
+      else if (window.Hls && window.Hls.isSupported()) { adHls = new window.Hls({startFragPrefetch: true}); adV._h = adHls; adHls.loadSource(c.url); adHls.attachMedia(adV); adHls.on(window.Hls.Events.MANIFEST_PARSED, go); }
       else { adT.textContent = c.title || 'PUBBLICITÀ'; }
     }
     function showAd(key, b, off) {
@@ -4342,10 +4369,30 @@ function ltAnim(el, anim, out) {
           if (el < bs) nb = bs - el;
           else if (el < be) { const q = clipAt(brs[k], el - bs); let a = 0, sq = brs[k].seq && brs[k].seq.length ? brs[k].seq : [brs[k]]; for (let j = 0; j <= q.i; j++) a += sq[j].dur; nb = Math.min(be, bs + a) - el; }
           sh += brs[k].dur; }
+        if (preOK) { try { const bi = brs.find(function (b2, i2) { return true; });
+          let sh2 = 0, tgt = null; for (let k = 0; k < brs.length; k++) { const bs = brs[k].at + sh2, be = bs + brs[k].dur; const sq = brs[k].seq && brs[k].seq.length ? brs[k].seq : [brs[k]];
+            if (el < bs) { if (bs - el < 8) tgt = sq[0]; break; }
+            if (el < be) { const q = clipAt(brs[k], el - bs); if (q.i + 1 < sq.length) tgt = sq[q.i + 1]; break; }
+            sh2 += brs[k].dur; }
+          if (tgt && tgt.url) prepClip(tgt); else if (nb === null || nb > 8) dropPre(); } catch (e) {} }
         if (nb !== null && nb < 1.1) { clearTimeout(st.bt); st.bt = setTimeout(tick, Math.max(10, nb * 1000 + 8)); } }
       if (sg.ad >= 0) { setNotice(null); pauseFilm(); showAd(item.id + '#' + sg.ad, sg.b, sg.off); st.seg = sg.ad; }
       else { if (st.seg >= 0 || adKey !== null) { hideAd(); st.seg = -1; resumeFilm(sg.film); } const nt = noticeFor(item, sg); if (nt) setNotice(nt.n, nt.key); else setNotice(null); }
     }
+    /* guardiano di riproduzione (TV lente / webOS): se il film dovrebbe andare ma e' fermo, prima riprova play(), poi ricarica il flusso dal punto giusto */
+    const wd = {last: -1, n: 0};
+    setInterval(function () {
+      try {
+        const it = st.curItem; if (!it || !it.url || st.seg >= 0 || adKey !== null) { wd.n = 0; return; }
+        const v = filmEl(); if (!v) return; const now = Date.now();
+        if (now < it.start + 4000 || now > it.start + it.dur * 1000 + (st.shift || 0) * 1000 || v.ended) { wd.n = 0; return; }
+        const ct = v.currentTime, stuck = v.paused || ct === wd.last; wd.last = ct;
+        if (!stuck) { wd.n = 0; return; }
+        wd.n++;
+        if (wd.n === 1) { const p = v.play(); if (p && p.catch) p.catch(function () { v.muted = true; const r = v.play(); if (r && r.catch) r.catch(function () {}); }); }
+        else if (wd.n >= 3) { wd.n = 0; try { console.warn('[regia] film fermo: ricarico'); } catch (e) {} st.cur = null; clearTimeout(st.tm); tick(); }
+      } catch (e) {}
+    }, 5000);
     return {tick: tick};
   }
   window.BryChannelSync = {start: start};
@@ -4402,10 +4449,13 @@ function ltAnim(el, anim, out) {
     try { if (hlsInst) { hlsInst.destroy(); hlsInst = null; } } catch (e) {}
     if (v.canPlayType("application/vnd.apple.mpegURL")) {
       v.src = item.url;
-      v.addEventListener("loadedmetadata", function f() { v.removeEventListener("loadedmetadata", f); try { v.currentTime = off; } catch (e) {} go(); });
+      if (off > 1) v.addEventListener("loadedmetadata", function f() { v.removeEventListener("loadedmetadata", f); try { v.currentTime = off; } catch (e) {} go(); });
+      else go();
     } else if (window.Hls && Hls.isSupported()) {
-      hlsInst = new Hls(); hlsInst.loadSource(item.url); hlsInst.attachMedia(v);
-      hlsInst.on(Hls.Events.MANIFEST_PARSED, function () { v.currentTime = off; go(); });
+      hlsInst = new Hls({startPosition: off > 1 ? off : -1, maxBufferLength: 20, manifestLoadingMaxRetry: 6, levelLoadingMaxRetry: 6, fragLoadingMaxRetry: 6});
+      hlsInst.loadSource(item.url); hlsInst.attachMedia(v);
+      hlsInst.on(Hls.Events.MANIFEST_PARSED, function () { go(); });
+      hlsInst.on(Hls.Events.ERROR, function (ev, d) { if (!d || !d.fatal) return; try { if (d.type === Hls.ErrorTypes.NETWORK_ERROR) hlsInst.startLoad(); else if (d.type === Hls.ErrorTypes.MEDIA_ERROR) hlsInst.recoverMediaError(); } catch (e) {} });
     } else { var fb = document.getElementById("fallback-image"); if (fb) fb.style.display = "block"; }
     var lg = document.getElementById("main-logo"); if (lg && lg.getAttribute("src")) lg.classList.remove("hidden");
     var fb2 = document.getElementById("fallback-image"); if (fb2) fb2.style.display = "none";
